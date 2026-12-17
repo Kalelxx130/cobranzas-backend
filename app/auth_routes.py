@@ -2,7 +2,7 @@ import logging
 
 import psycopg2
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from psycopg2.extras import RealDictCursor
+from psycopg2.extras import Json, RealDictCursor
 
 from app.database import (
     get_connection,
@@ -12,6 +12,7 @@ from app.database import (
 from app.schemas import (
     AssignableEntityRead,
     AuthenticatedUserRead,
+    Base4ReviewPermissionUpdate,
     DatabaseAppUserAssignmentUpdate,
     DatabaseAppUserCreate,
     DatabaseAppUserRead,
@@ -143,6 +144,7 @@ def list_database_users(
                             ELSE %s
                           END AS role,
                           r.rolcanlogin AS enabled,
+                          COALESCE(p.habilitado, false) AS base4_review_enabled,
                           COALESCE(
                             array_agg(DISTINCT a.id_ue ORDER BY a.id_ue)
                               FILTER (WHERE a.id_ue IS NOT NULL),
@@ -158,13 +160,15 @@ def list_database_users(
                        ON a.username = r.rolname
                      LEFT JOIN cobranzas.unidad_ejecutora ue
                        ON ue.id_ue = a.id_ue
+                     LEFT JOIN cobranzas.base4_revision_permiso p
+                       ON p.username = r.rolname
                      WHERE r.rolname NOT IN (%s, %s, %s)
                       AND (
                             pg_has_role(r.rolname, %s, 'MEMBER')
                             OR pg_has_role(r.rolname, %s, 'MEMBER')
                             OR pg_has_role(r.rolname, %s, 'MEMBER')
                           )
-                    GROUP BY r.rolname, r.rolcanlogin
+                    GROUP BY r.rolname, r.rolcanlogin, p.habilitado
                     ORDER BY r.rolname""",
                 (
                     ROLE_ADMIN,
@@ -184,7 +188,11 @@ def list_database_users(
     except psycopg2.errors.UndefinedTable as exc:
         raise HTTPException(
             status_code=503,
-            detail="Falta aplicar migrations/005_admin_user_management.sql en PostgreSQL",
+            detail=(
+                "Falta aplicar migrations/011_base4_review_permissions.sql en PostgreSQL"
+                if getattr(exc.diag, "table_name", None) == "base4_revision_permiso"
+                else "Falta aplicar migrations/005_admin_user_management.sql en PostgreSQL"
+            ),
         ) from exc
     except psycopg2.errors.InsufficientPrivilege as exc:
         raise HTTPException(
@@ -196,6 +204,99 @@ def list_database_users(
         raise HTTPException(
             status_code=503,
             detail="No se pudo consultar la lista de usuarios en PostgreSQL.",
+        ) from exc
+
+
+@router.put(
+    "/users/{username}/base4-review",
+    dependencies=[Depends(require_admin)],
+)
+def update_base4_review_permission(
+    username: str,
+    data: Base4ReviewPermissionUpdate,
+    request: Request,
+    connection=Depends(get_write_connection),
+) -> dict[str, bool | str]:
+    try:
+        with connection:
+            with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+                cursor.execute(
+                    """SELECT CASE
+                                WHEN pg_has_role(rolname, %s, 'MEMBER') THEN %s
+                                WHEN pg_has_role(rolname, %s, 'MEMBER') THEN %s
+                                WHEN pg_has_role(rolname, %s, 'MEMBER') THEN %s
+                           END AS role,
+                           rolcanlogin AS enabled
+                         FROM pg_catalog.pg_roles
+                        WHERE rolname = %s""",
+                    (
+                        ROLE_ADMIN,
+                        ROLE_ADMIN,
+                        ROLE_SUPERVISOR,
+                        ROLE_SUPERVISOR,
+                        ROLE_ANALYST,
+                        ROLE_ANALYST,
+                        username,
+                    ),
+                )
+                account = cursor.fetchone()
+                if account is None:
+                    raise HTTPException(status_code=404, detail="No se encontró la cuenta")
+                if account["role"] == ROLE_ADMIN:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="El administrador siempre conserva acceso a las alertas BASE4",
+                    )
+                if account["role"] not in (ROLE_ANALYST, ROLE_SUPERVISOR):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="La cuenta no tiene un rol de aplicación asignado",
+                    )
+                if not account["enabled"] and data.enabled:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="No se puede activar el permiso de una cuenta deshabilitada",
+                    )
+
+                cursor.execute(
+                    """INSERT INTO cobranzas.base4_revision_permiso
+                           (username, habilitado, actualizado_por)
+                       VALUES (%s, %s, %s)
+                       ON CONFLICT (username) DO UPDATE
+                           SET habilitado = EXCLUDED.habilitado,
+                               actualizado_por = EXCLUDED.actualizado_por,
+                               actualizado_en = now()""",
+                    (username, data.enabled, request.state.auth_user["username"]),
+                )
+                cursor.execute(
+                    """INSERT INTO cobranzas.erp_auditoria (accion, detalle)
+                       VALUES ('BASE4_PERMISO_ACTUALIZADO', %s)""",
+                    (
+                        Json(
+                            {
+                                "usuario_objetivo": username,
+                                "habilitado": data.enabled,
+                                "administrador": request.state.auth_user["username"],
+                            }
+                        ),
+                    ),
+                )
+        return {"username": username, "enabled": data.enabled}
+    except psycopg2.errors.UndefinedTable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Falta aplicar migrations/011_base4_review_permissions.sql en PostgreSQL",
+        ) from exc
+    except psycopg2.errors.InsufficientPrivilege as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Tu cuenta no tiene permisos para cambiar este permiso.",
+        ) from exc
+    except psycopg2.Error as exc:
+        logger.error("BASE4 permission update failed (SQLSTATE %s)", exc.pgcode)
+        raise HTTPException(
+            status_code=503,
+            detail="No se pudo actualizar el permiso de revisión BASE4.",
         ) from exc
 
 

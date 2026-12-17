@@ -746,6 +746,7 @@ def test_create_database_user_assigns_entities_without_returning_password():
         "username": "operador_nuevo",
         "role": ROLE_ANALYST,
         "enabled": True,
+        "base4_review_enabled": False,
         "entity_ids": [3],
         "entities": ["Unidad de Salud"],
     }
@@ -850,6 +851,7 @@ def test_admin_can_update_managed_database_user():
         "username": "operador_nuevo",
         "role": ROLE_SUPERVISOR,
         "enabled": False,
+        "base4_review_enabled": False,
         "entity_ids": [3],
         "entities": ["Unidad de Salud"],
     }
@@ -974,6 +976,107 @@ def test_user_management_does_not_allow_creating_another_admin():
         app.dependency_overrides.clear()
 
     assert response.status_code == 422
+
+
+def test_admin_can_enable_base4_corrections_for_a_user():
+    connection = FakeConnection(
+        [{"role": ROLE_ANALYST, "enabled": True}]
+    )
+    app.dependency_overrides[get_write_connection] = lambda: connection
+    try:
+        response = TestClient(app).put(
+            "/api/v1/auth/users/angie/base4-review",
+            json={"enabled": True},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json() == {"username": "angie", "enabled": True}
+    assert "base4_revision_permiso" in connection.cursor_instance.statements[1][0]
+    assert "BASE4_PERMISO_ACTUALIZADO" in connection.cursor_instance.statements[2][0]
+
+
+def test_base4_alert_list_limits_manager_to_assigned_rows():
+    values = [None] * 278
+    values[8] = "CT-1"
+    values[17] = "12345678"
+    values[31] = "DIRIS"
+    row = {
+        "id_base4_registro": 9,
+        "current_manager": "ANGIE",
+        "assigned_username": "angie",
+        "filename": "BASE_MINSA_ANGIE.xlsm",
+        "excel_row": 25,
+        "observations": ["Régimen laboral no reconocido"],
+        "current_source": {"headers": [], "values": values},
+        "correction_pending_admin": False,
+        "dni": "12345678",
+        "name": "Persona de prueba",
+        "contract": "CT-1",
+        "entity": "DIRIS",
+    }
+    connection = FakeConnection(
+        [{"can_edit": False}, {"total": 1}, [row]]
+    )
+
+    def manager_session(request: Request):
+        user = {"username": "angie", "role": ROLE_ANALYST}
+        request.state.auth_user = user
+        return user
+
+    app.dependency_overrides[require_session] = manager_session
+    app.dependency_overrides[get_connection] = lambda: connection
+    try:
+        response = TestClient(app).get("/api/v1/historical/base4/alerts")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["assigned_username"] == "angie"
+    assert item["can_edit"] is False
+    assert item["can_approve"] is False
+    assert item["source_values"]["dni"] == "12345678"
+    assert "bi.usuario_asignado = %s" in connection.cursor_instance.statements[1][0]
+    assert connection.cursor_instance.statements[1][1] == ["angie"]
+
+
+def test_saving_base4_correction_uses_database_permission_function():
+    values = [None] * 278
+    values[8] = "CT-1"
+    values[17] = "12345678"
+    values[31] = "DIRIS"
+    row = {
+        "id_base4_registro": 9,
+        "current_manager": "ANGIE",
+        "assigned_username": "angie",
+        "filename": "BASE_MINSA_ANGIE.xlsm",
+        "excel_row": 25,
+        "observations": ["DNI no válido"],
+        "current_source": {"headers": [], "values": values},
+        "correction_pending_admin": True,
+        "dni": "12345678",
+        "name": "Persona de prueba",
+        "contract": "CT-1",
+        "entity": "DIRIS",
+    }
+    connection = FakeConnection([row])
+    app.dependency_overrides[get_write_connection] = lambda: connection
+    try:
+        response = TestClient(app).put(
+            "/api/v1/historical/base4/alerts/9/correction",
+            json={"changes": {"dni": "87654321"}},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json()["source_values"]["dni"] == "12345678"
+    function_call, parameters = connection.cursor_instance.statements[0]
+    assert "cobranzas.save_base4_correction" in function_call
+    assert parameters[0] == 9
+    assert parameters[1].adapted == {"dni": "87654321"}
 
 
 def test_base4_alert_cannot_be_applied_before_review(monkeypatch):

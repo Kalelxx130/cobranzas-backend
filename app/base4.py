@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
 from app.remesa import clean_text, json_value, normalize, normalize_regimen, parse_date, parse_decimal
@@ -85,6 +85,23 @@ def parse_current_base4(filename: str, content: bytes) -> ParsedCurrentBase4 | N
         strict_headers=True,
     )
     return ParsedCurrentBase4(filename, manager, sheet_name, parsed)
+
+
+def parse_base4_source_row(source: dict[str, Any]) -> ParsedBase4:
+    headers = source.get("headers")
+    values = source.get("values")
+    if not isinstance(headers, list) or not isinstance(values, list):
+        raise ValueError("No se pudieron leer los datos BASE4 originales")
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "BaseDatos"
+    sheet.append(headers)
+    sheet.append(values)
+    stream = BytesIO()
+    workbook.save(stream)
+    workbook.close()
+    return parse_base4("correccion.xlsx", stream.getvalue(), allow_xlsx=True)
 
 
 def digest_current_base4_batch(sources: list[CurrentBase4Upload]) -> str:

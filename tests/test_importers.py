@@ -7,14 +7,20 @@ from openpyxl import Workbook
 from fastapi import Request
 from fastapi.testclient import TestClient
 
-from app.base4 import CURRENT_BASE_SHEETS, ParsedBase4, parse_base4, parse_current_base4
+from app.base4 import (
+    CURRENT_BASE_SHEETS,
+    ParsedBase4,
+    parse_base4,
+    parse_base4_source_row,
+    parse_current_base4,
+)
 from app.base4_importer import import_base4
 from app.database import get_write_connection
 from app.data_imports import ImportConflict
 from app.main import app
-from app.remesa import json_value, parse_remesa
+from app.remesa import json_value, parse_date, parse_remesa
 from app.routes import _base4_batch_duplicate_reviews, _manager_username
-from app.schemas import Base4BatchPreviewRead
+from app.schemas import Base4BatchPreviewRead, Base4CorrectionUpdate
 from app.security import require_admin
 
 
@@ -156,6 +162,10 @@ def test_json_value_serializes_excel_time_values():
     assert json_value(time(8, 15)) == "08:15:00"
 
 
+def test_parse_date_accepts_iso_datetime_from_base4_json():
+    assert parse_date("2026-01-10T00:00:00") == date(2026, 1, 10)
+
+
 def test_remesa_parser_rejects_missing_dni():
     workbook = Workbook()
     sheet = workbook.active
@@ -212,6 +222,35 @@ def test_base4_parser_keeps_invalid_installments_for_review():
     assert parsed.rows[0]["installments_total"] is None
     assert "N° CUOTAS no válido" in parsed.rows[0]["observations"]
     assert parsed.rows[0]["duplicate_key"] is not None
+
+
+def test_base4_corrected_source_row_is_revalidated():
+    parsed = parse_base4("base4.xlsm", build_base4())
+    corrected_source = {
+        **parsed.rows[2]["raw"],
+        "values": list(parsed.rows[2]["raw"]["values"]),
+    }
+    corrected_source["values"][17] = "87654321"
+
+    corrected = parse_base4_source_row(corrected_source)
+
+    assert len(corrected.rows) == 1
+    assert corrected.rows[0]["dni"] == "87654321"
+    assert corrected.rows[0]["observations"] == []
+
+
+def test_base4_correction_request_accepts_only_review_fields():
+    correction = Base4CorrectionUpdate(
+        changes={"dni": "87654321", "condition": "NOMBRADO"}
+    )
+
+    assert correction.changes == {"dni": "87654321", "condition": "NOMBRADO"}
+    try:
+        Base4CorrectionUpdate(changes={"id_operacion": "123"})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Internal database fields must not be editable")
 
 
 def test_base4_import_turns_financial_conflicts_into_review_rows():

@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import date
 from typing import Annotated, Literal
 from decimal import Decimal
@@ -19,6 +20,7 @@ from app.base4 import (
     ParsedBase4,
     digest_current_base4_batch,
     parse_base4,
+    parse_base4_source_row,
     parse_current_base4,
     resolve_current_base4_source,
 )
@@ -52,6 +54,7 @@ from app.schemas import (
     Base4BatchPreviewRead,
     Base4AlertRead,
     Base4AlertsPage,
+    Base4CorrectionUpdate,
     Base4PendingRead,
     Base4PreviewRead,
     Base4RecordRead,
@@ -117,6 +120,24 @@ router = APIRouter(
     prefix="/api/v1",
     dependencies=[Depends(require_session)],
 )
+
+BASE4_CORRECTION_FIELDS = {
+    "contract": 8,
+    "contract_date": 9,
+    "paternal_surname": 11,
+    "maternal_surname": 12,
+    "names": 13,
+    "worker_code": 15,
+    "dni": 17,
+    "entity": 31,
+    "installments": 32,
+    "installment_amount": 33,
+    "credit_total": 34,
+    "condition": 37,
+    "sale_type": 40,
+    "saldo_pendiente": 263,
+    "operation_state": 266,
+}
 
 
 def _read_remesa(file: UploadFile) -> tuple[bytes, ParsedRemesa]:
@@ -802,7 +823,7 @@ def list_base4_records(
             )
             total = cursor.fetchone()["total"]
             cursor.execute(
-                "SELECT b4.datos_origen"
+                "SELECT COALESCE(b4.datos_corregidos, b4.datos_origen) AS datos_origen"
                 + from_clause
                 + where_clause
                 + " ORDER BY b4.fila_excel, b4.id_base4_registro LIMIT %s OFFSET %s",
@@ -832,18 +853,22 @@ def list_base4_alerts(
     ]
     parameters: list[object] = []
     user = request.state.auth_user
+    is_admin = user["role"] == ROLE_ADMIN
     if user["role"] != ROLE_ADMIN:
         conditions.append("bi.usuario_asignado = %s")
         parameters.append(user["username"])
     if search:
         conditions.append(
-            "(COALESCE(w.dni::text, b4.datos_origen->'values'->>17, '') ILIKE %s "
+            "(COALESCE(w.dni::text, "
+            "COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>17, '') ILIKE %s "
             "OR concat_ws(' ', w.apellido_paterno, w.apellido_materno, w.nombres, "
-            "b4.datos_origen->'values'->>11, b4.datos_origen->'values'->>12, "
-            "b4.datos_origen->'values'->>13) ILIKE %s "
+            "COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>11, "
+            "COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>12, "
+            "COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>13) ILIKE %s "
             "OR COALESCE(c.texto_original, c.codigo_contrato, "
-            "b4.datos_origen->'values'->>8, '') ILIKE %s "
-            "OR COALESCE(ue.nombre, b4.datos_origen->'values'->>31, '') ILIKE %s)"
+            "COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>8, '') ILIKE %s "
+            "OR COALESCE(ue.nombre, "
+            "COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>31, '') ILIKE %s)"
         )
         parameters.extend([f"%{search.strip()}%"] * 4)
     where_clause = " WHERE " + " AND ".join(conditions)
@@ -858,6 +883,11 @@ def list_base4_alerts(
     try:
         with connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute(
+                "SELECT cobranzas.can_edit_base4_review(%s) AS can_edit",
+                (user["username"],),
+            )
+            can_edit = bool(cursor.fetchone()["can_edit"])
+            cursor.execute(
                 "SELECT count(*) AS total" + from_clause + where_clause,
                 parameters,
             )
@@ -866,32 +896,263 @@ def list_base4_alerts(
                 "SELECT b4.id_base4_registro, bi.gestor_actual AS current_manager, "
                 "bi.usuario_asignado AS assigned_username, bi.nombre_archivo AS filename, "
                 "b4.fila_excel AS excel_row, b4.observaciones AS observations, "
+                "COALESCE(b4.datos_corregidos, b4.datos_origen) AS current_source, "
+                "b4.correccion_pendiente_admin AS correction_pending_admin, "
                 "COALESCE(NULLIF(btrim(w.dni::text), ''), "
-                "b4.datos_origen->'values'->>17, '') AS dni, "
+                "COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>17, '') AS dni, "
                 "COALESCE(NULLIF(concat_ws(' ', w.apellido_paterno, "
                 "w.apellido_materno, w.nombres), ''), "
-                "concat_ws(' ', b4.datos_origen->'values'->>11, "
-                "b4.datos_origen->'values'->>12, "
-                "b4.datos_origen->'values'->>13)) AS name, "
+                "concat_ws(' ', "
+                "COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>11, "
+                "COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>12, "
+                "COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>13)) AS name, "
                 "COALESCE(NULLIF(c.texto_original, ''), c.codigo_contrato, "
-                "b4.datos_origen->'values'->>8, '') AS contract, "
-                "COALESCE(ue.nombre, b4.datos_origen->'values'->>31, '') AS entity"
+                "COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>8, '') AS contract, "
+                "COALESCE(ue.nombre, "
+                "COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>31, '') AS entity"
                 + from_clause
                 + where_clause
                 + " ORDER BY bi.gestor_actual, b4.fila_excel, b4.id_base4_registro "
                 "LIMIT %s OFFSET %s",
                 parameters + [limit, offset],
             )
-            items = [
-                Base4AlertRead.model_validate(row) for row in cursor.fetchall()
-            ]
+            items = []
+            for row in cursor.fetchall():
+                source_values = row.pop("current_source")["values"]
+                row["source_values"] = {
+                    field: (
+                        None
+                        if source_values[index] is None
+                        else str(source_values[index])
+                    )
+                    for field, index in BASE4_CORRECTION_FIELDS.items()
+                }
+                row["can_edit"] = can_edit
+                row["can_approve"] = is_admin and row["correction_pending_admin"]
+                items.append(Base4AlertRead.model_validate(row))
+    except psycopg2.errors.UndefinedFunction as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Falta aplicar migrations/011_base4_review_permissions.sql en PostgreSQL",
+        ) from exc
     except (psycopg2.errors.UndefinedTable, psycopg2.errors.UndefinedColumn) as exc:
         raise HTTPException(
             status_code=503,
-            detail="Falta aplicar migrations/010_base4_review_alerts.sql en PostgreSQL",
+            detail=(
+                "Falta aplicar migrations/011_base4_review_permissions.sql en PostgreSQL"
+                if getattr(exc.diag, "table_name", None) in {
+                    "base4_revision_permiso",
+                    "base4_revision_historial",
+                }
+                else "Falta aplicar migrations/010_base4_review_alerts.sql en PostgreSQL"
+            ),
         ) from exc
 
     return Base4AlertsPage(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.put(
+    "/historical/base4/alerts/{id_base4_registro}/correction",
+    response_model=Base4AlertRead,
+)
+def save_base4_alert_correction(
+    id_base4_registro: int,
+    data: Base4CorrectionUpdate,
+    request: Request,
+    connection=Depends(get_write_connection),
+) -> Base4AlertRead:
+    user = request.state.auth_user
+    try:
+        with connection:
+            with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+                cursor.execute(
+                    "SELECT cobranzas.save_base4_correction(%s, %s)",
+                    (id_base4_registro, Json(data.changes)),
+                )
+                cursor.execute(
+                    """SELECT b4.id_base4_registro,
+                              i.gestor_actual AS current_manager,
+                              i.usuario_asignado AS assigned_username,
+                              i.nombre_archivo AS filename,
+                              b4.fila_excel AS excel_row,
+                              b4.observaciones AS observations,
+                              COALESCE(b4.datos_corregidos, b4.datos_origen) AS current_source,
+                              b4.correccion_pendiente_admin AS correction_pending_admin,
+                              COALESCE(w.dni::text,
+                                  COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>17,
+                                  '') AS dni,
+                              COALESCE(NULLIF(concat_ws(' ', w.apellido_paterno,
+                                  w.apellido_materno, w.nombres), ''),
+                                  concat_ws(' ',
+                                    COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>11,
+                                    COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>12,
+                                    COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>13
+                                  )) AS name,
+                              COALESCE(NULLIF(c.texto_original, ''), c.codigo_contrato,
+                                  COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>8,
+                                  '') AS contract,
+                              COALESCE(ue.nombre,
+                                  COALESCE(b4.datos_corregidos, b4.datos_origen)->'values'->>31,
+                                  '') AS entity
+                         FROM cobranzas.base4_registro b4
+                         JOIN cobranzas.base4_importacion i
+                           ON i.id_base4_importacion = b4.id_base4_importacion
+                         LEFT JOIN cobranzas.trabajador w
+                           ON w.id_trabajador = b4.id_trabajador
+                         LEFT JOIN cobranzas.contrato c
+                           ON c.id_contrato = b4.id_contrato
+                         LEFT JOIN cobranzas.unidad_ejecutora ue
+                           ON ue.id_ue = c.id_ue
+                        WHERE b4.id_base4_registro = %s""",
+                    (id_base4_registro,),
+                )
+                row = cursor.fetchone()
+                if row is None:
+                    raise HTTPException(status_code=404, detail="No se encontró la alerta BASE4")
+                row["source_values"] = {
+                    field: (
+                        None
+                        if row["current_source"]["values"][index] is None
+                        else str(row["current_source"]["values"][index])
+                    )
+                    for field, index in BASE4_CORRECTION_FIELDS.items()
+                }
+                row.pop("current_source")
+                row["can_edit"] = True
+                row["can_approve"] = user["role"] == ROLE_ADMIN
+                return Base4AlertRead.model_validate(row)
+    except psycopg2.errors.InsufficientPrivilege as exc:
+        raise HTTPException(status_code=403, detail="No tienes permiso para corregir esta alerta BASE4") from exc
+    except psycopg2.errors.NoDataFound as exc:
+        raise HTTPException(status_code=409, detail="La alerta ya no está pendiente de revisión") from exc
+    except psycopg2.errors.InvalidParameterValue as exc:
+        raise HTTPException(status_code=422, detail=str(exc).splitlines()[0]) from exc
+    except (psycopg2.errors.UndefinedFunction, psycopg2.errors.UndefinedTable) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Falta aplicar migrations/011_base4_review_permissions.sql en PostgreSQL",
+        ) from exc
+
+
+@router.post(
+    "/historical/base4/alerts/{id_base4_registro}/approve",
+    dependencies=[Depends(require_admin)],
+)
+def approve_base4_alert_correction(
+    id_base4_registro: int,
+    request: Request,
+    connection=Depends(get_write_connection),
+) -> dict[str, str | int]:
+    try:
+        with connection:
+            with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+                cursor.execute(
+                    """SELECT b4.datos_origen,
+                              b4.datos_corregidos,
+                              b4.observaciones,
+                              b4.fila_excel,
+                              b4.estado_migracion
+                         FROM cobranzas.base4_registro b4
+                        WHERE b4.id_base4_registro = %s
+                        FOR UPDATE""",
+                    (id_base4_registro,),
+                )
+                record = cursor.fetchone()
+                if record is None:
+                    raise HTTPException(status_code=404, detail="No se encontró la alerta BASE4")
+                if record["estado_migracion"] != "PENDIENTE_REVISION":
+                    raise HTTPException(status_code=409, detail="La alerta ya no está pendiente")
+                if record["datos_corregidos"] is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Esta fila todavía no tiene una corrección propuesta",
+                    )
+
+                parsed = parse_base4_source_row(record["datos_corregidos"])
+                if len(parsed.rows) != 1:
+                    raise HTTPException(status_code=422, detail="No se pudo validar la fila corregida")
+                row = parsed.rows[0]
+                if row["observations"]:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={"observaciones": row["observations"]},
+                    )
+
+                cursor.execute(
+                    """SELECT w.dni::text AS dni,
+                              ue.nombre AS entity,
+                              COALESCE(NULLIF(btrim(c.texto_original), ''),
+                                       c.codigo_contrato) AS contract
+                         FROM cobranzas.base4_registro b4
+                         JOIN cobranzas.trabajador w ON w.id_trabajador = b4.id_trabajador
+                         JOIN cobranzas.contrato c ON c.id_contrato = b4.id_contrato
+                         JOIN cobranzas.unidad_ejecutora ue ON ue.id_ue = c.id_ue
+                        WHERE b4.estado_migracion = 'NORMALIZADO'
+                          AND b4.id_base4_registro <> %s""",
+                    (id_base4_registro,),
+                )
+                current_keys = {
+                    (
+                        re.sub(r"\D", "", existing["dni"] or "").zfill(8),
+                        normalize(existing["entity"]),
+                        normalize(existing["contract"] or "").replace(" ", ""),
+                    )
+                    for existing in cursor.fetchall()
+                }
+                corrected_key = (
+                    row["dni"],
+                    row["entity_key"],
+                    row["contract_key"],
+                )
+                if corrected_key in current_keys:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Ya existe una fila BASE4 normalizada con esa clave; revisa el duplicado.",
+                    )
+
+                cursor.execute("SAVEPOINT base4_review_approve")
+                try:
+                    entity_state = load_entity_state(cursor)
+                    id_worker, _ = upsert_worker(cursor, row)
+                    id_ue = get_or_create_entity(cursor, row, entity_state)
+                    id_contract, _ = upsert_contract(cursor, row, id_worker, id_ue)
+                    id_operation, _ = upsert_operation(
+                        cursor, row, id_contract, requiere_revision=True
+                    )
+                except ImportConflict as exc:
+                    cursor.execute("ROLLBACK TO SAVEPOINT base4_review_approve")
+                    cursor.execute("RELEASE SAVEPOINT base4_review_approve")
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+                else:
+                    cursor.execute("RELEASE SAVEPOINT base4_review_approve")
+
+                cursor.execute(
+                    """UPDATE cobranzas.base4_registro
+                          SET estado_migracion = 'NORMALIZADO',
+                              observaciones = '[]'::jsonb,
+                              correccion_pendiente_admin = false,
+                              id_trabajador = %s,
+                              id_contrato = %s,
+                              id_operacion = %s
+                        WHERE id_base4_registro = %s""",
+                    (id_worker, id_contract, id_operation, id_base4_registro),
+                )
+                cursor.execute(
+                    """INSERT INTO cobranzas.base4_revision_historial
+                           (id_base4_registro, usuario, accion, cambios)
+                       VALUES (%s, %s, 'CORRECCION_APROBADA', %s)""",
+                    (
+                        id_base4_registro,
+                        request.state.auth_user["username"],
+                        Json({"observaciones_originales": record["observaciones"]}),
+                    ),
+                )
+        return {"id_base4_registro": id_base4_registro, "estado": "NORMALIZADO"}
+    except psycopg2.errors.UndefinedTable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Falta aplicar migrations/011_base4_review_permissions.sql en PostgreSQL",
+        ) from exc
 
 
 @router.get(

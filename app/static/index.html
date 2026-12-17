@@ -919,7 +919,7 @@
           <p class="import-message" id="base4-alerts-message" role="status">Conecta para consultar tus alertas BASE4.</p>
           <div class="base4-table-wrap">
             <table class="base4-table">
-              <thead><tr><th>Gestor</th><th>Fila</th><th>DNI</th><th>Nombre</th><th>Contrato</th><th>Unidad</th><th>Observación</th></tr></thead>
+              <thead><tr><th>Gestor</th><th>Fila</th><th>DNI</th><th>Nombre</th><th>Contrato</th><th>Unidad</th><th>Observación</th><th>Estado corrección</th><th>Acciones</th></tr></thead>
               <tbody id="base4-alerts-body"></tbody>
             </table>
           </div>
@@ -1215,7 +1215,7 @@
             </div>
             <div class="erp-table-wrap">
               <table class="erp-table">
-                <thead><tr><th>Usuario</th><th>Rol</th><th>Estado</th><th>Entidades autorizadas</th><th></th></tr></thead>
+                <thead><tr><th>Usuario</th><th>Rol</th><th>Estado</th><th>Entidades autorizadas</th><th>Edición BASE4</th><th></th></tr></thead>
                 <tbody id="admin-users-body"></tbody>
               </table>
             </div>
@@ -2768,7 +2768,7 @@
       if (!users.length) {
         const row = body.insertRow();
         const cell = row.insertCell();
-        cell.colSpan = 5;
+        cell.colSpan = 6;
         cell.textContent = state.adminUsers.length
           ? "No hay cuentas que coincidan con la búsqueda."
           : "No hay cuentas de aplicación para mostrar.";
@@ -2789,6 +2789,29 @@
           ? "Acceso total"
           : user.entities.join(", ") || "Sin entidades";
         entitiesCell.title = entitiesCell.textContent;
+        const base4Permission = row.insertCell();
+        if (user.role === "rol_administrador") {
+          base4Permission.textContent = "Siempre";
+        } else {
+          const permissionButton = document.createElement("button");
+          permissionButton.className = "button-secondary";
+          permissionButton.type = "button";
+          permissionButton.textContent = user.base4_review_enabled
+            ? "Desactivar"
+            : "Activar";
+          permissionButton.setAttribute(
+            "aria-label",
+            `${user.base4_review_enabled ? "Desactivar" : "Activar"} correcciones BASE4 para ${user.username}`
+          );
+          permissionButton.addEventListener("click", () =>
+            toggleBase4ReviewPermission(user, permissionButton)
+          );
+          base4Permission.append(permissionButton);
+          const state = document.createElement("span");
+          state.className = "panel-subtitle";
+          state.textContent = user.base4_review_enabled ? "Activado" : "Desactivado";
+          base4Permission.append(state);
+        }
         const action = row.insertCell();
         if (user.role !== "rol_administrador") {
           const button = document.createElement("button");
@@ -2800,6 +2823,25 @@
         } else {
           action.textContent = "—";
         }
+      }
+    }
+
+    async function toggleBase4ReviewPermission(user, button) {
+      button.disabled = true;
+      try {
+        await requestJson(
+          `/api/v1/auth/users/${encodeURIComponent(user.username)}/base4-review`,
+          "PUT",
+          { enabled: !user.base4_review_enabled }
+        );
+        await loadAdminUsers();
+        byId("admin-users-message").textContent =
+          `Permiso de corrección BASE4 ${user.base4_review_enabled ? "desactivado" : "activado"} para ${user.username}.`;
+        byId("admin-users-message").className = "import-message success";
+      } catch (error) {
+        byId("admin-users-message").textContent = error.message;
+        byId("admin-users-message").className = "import-message error";
+        button.disabled = false;
       }
     }
 
@@ -3540,7 +3582,7 @@
         if (!data.items.length) {
           const row = body.insertRow();
           const cell = row.insertCell();
-          cell.colSpan = 7;
+          cell.colSpan = 9;
           cell.textContent = data.total
             ? "No se encontraron alertas para esta búsqueda."
             : "No tienes alertas BASE4 pendientes de revisión.";
@@ -3556,6 +3598,27 @@
               item.entity,
               item.observations.join("; ")
             ]) addCell(row, value);
+            const stateCell = row.insertCell();
+            stateCell.textContent = item.correction_pending_admin
+              ? "Corrección enviada al administrador"
+              : "Pendiente de revisión";
+            const actions = row.insertCell();
+            if (item.can_edit) {
+              const editButton = document.createElement("button");
+              editButton.className = "button-secondary";
+              editButton.type = "button";
+              editButton.textContent = "Corregir";
+              editButton.addEventListener("click", () => openBase4Correction(item));
+              actions.append(editButton);
+            }
+            if (item.can_approve) {
+              const approveButton = document.createElement("button");
+              approveButton.className = "button-primary";
+              approveButton.type = "button";
+              approveButton.textContent = "Validar";
+              approveButton.addEventListener("click", () => approveBase4Correction(item, approveButton));
+              actions.append(approveButton);
+            }
           }
         }
         byId("base4-alerts-message").textContent =
@@ -3575,6 +3638,141 @@
         byId("base4-alerts-page-summary").textContent = "No se pudieron cargar las alertas";
         byId("base4-alerts-previous-page").disabled = true;
         byId("base4-alerts-next-page").disabled = true;
+      }
+    }
+
+    async function openBase4Correction(alert) {
+      const dialog = byId("directory-detail-dialog");
+      const content = byId("directory-detail-content");
+      content.replaceChildren();
+      byId("directory-detail-eyebrow").textContent = "CORRECCIÓN PROPUESTA · BASE4";
+      byId("directory-detail-title").textContent = alert.contract || "Fila BASE4";
+      byId("directory-detail-subtitle").textContent =
+        `${alert.name} · fila ${alert.excel_row} · ${alert.entity || "Sin unidad"}`;
+
+      const observations = document.createElement("p");
+      observations.className = "import-message";
+      observations.textContent = `Observaciones actuales: ${alert.observations.join("; ")}`;
+      content.append(observations);
+
+      const fields = [
+        ["dni", "DNI"],
+        ["contract", "Contrato (CTTO)"],
+        ["contract_date", "Fecha del contrato"],
+        ["paternal_surname", "Apellido paterno"],
+        ["maternal_surname", "Apellido materno"],
+        ["names", "Nombres"],
+        ["worker_code", "Código del trabajador"],
+        ["entity", "Unidad ejecutora"],
+        ["installments", "Número de cuotas"],
+        ["installment_amount", "Importe de cuota"],
+        ["credit_total", "Total del crédito"],
+        ["saldo_pendiente", "Saldo pendiente"],
+        ["condition", "Condición laboral"],
+        ["sale_type", "Tipo de venta"],
+        ["operation_state", "Estado final"]
+      ];
+      const operationStates = [
+        "PLANILLA", "PLANILLA CAS", "PAGO DIRECTO", "ANULADO", "CANCELADO", "SUSPENDIDO"
+      ];
+      const form = document.createElement("form");
+      form.className = "admin-user-form";
+      const inputs = new Map();
+      for (const [key, labelText] of fields) {
+        const label = document.createElement("label");
+        label.textContent = labelText;
+        let input;
+        if (key === "operation_state") {
+          input = document.createElement("select");
+          const current = alert.source_values[key] || "";
+          const options = [...new Set(["", ...operationStates, current])];
+          for (const value of options) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = value || "Selecciona un estado";
+            input.append(option);
+          }
+        } else {
+          input = document.createElement("input");
+          input.type = "text";
+          input.maxLength = 500;
+          if (key === "contract_date") input.placeholder = "AAAA-MM-DD";
+          if (["installments", "installment_amount", "credit_total", "saldo_pendiente"].includes(key)) {
+            input.inputMode = "decimal";
+          }
+        }
+        input.name = key;
+        input.value = alert.source_values[key] || "";
+        label.append(input);
+        form.append(label);
+        inputs.set(key, input);
+      }
+
+      const note = document.createElement("p");
+      note.className = "panel-subtitle";
+      note.textContent =
+        "Al guardar, la corrección queda pendiente. Solo el administrador puede validarla y normalizarla.";
+      form.append(note);
+      const message = document.createElement("p");
+      message.className = "import-message";
+      const save = document.createElement("button");
+      save.className = "button-primary";
+      save.type = "submit";
+      save.textContent = "Enviar corrección al administrador";
+      form.append(save, message);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const changes = {};
+        for (const [key, input] of inputs) {
+          const next = input.value.trim();
+          const current = alert.source_values[key] || "";
+          if (next !== current) changes[key] = next || null;
+        }
+        if (!Object.keys(changes).length) {
+          message.textContent = "No hay cambios para guardar.";
+          message.className = "import-message error";
+          return;
+        }
+        save.disabled = true;
+        message.textContent = "Guardando corrección...";
+        try {
+          await requestJson(
+            `/api/v1/historical/base4/alerts/${alert.id_base4_registro}/correction`,
+            "PUT",
+            { changes }
+          );
+          dialog.close();
+          state.base4AlertOffset = 0;
+          await loadBase4Alerts();
+          byId("base4-alerts-message").textContent =
+            "Corrección enviada. Sigue pendiente hasta que el administrador la valide.";
+        } catch (error) {
+          message.textContent = error.message;
+          message.className = "import-message error";
+          save.disabled = false;
+        }
+      });
+      content.append(form);
+      dialog.showModal();
+    }
+
+    async function approveBase4Correction(alert, button) {
+      if (!window.confirm(
+        `¿Validar la corrección de la fila ${alert.excel_row} y crear o vincular su operación?`
+      )) return;
+      button.disabled = true;
+      try {
+        await requestJson(
+          `/api/v1/historical/base4/alerts/${alert.id_base4_registro}/approve`,
+          "POST",
+          {}
+        );
+        await loadBase4Alerts();
+        byId("base4-alerts-message").textContent =
+          "Corrección validada y fila normalizada correctamente.";
+      } catch (error) {
+        window.alert(error.message);
+        button.disabled = false;
       }
     }
 

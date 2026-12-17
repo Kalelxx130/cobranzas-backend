@@ -31,6 +31,7 @@ psql -h $env:PGHOST -p $env:PGPORT -U postgres -d $env:PGDATABASE -v ON_ERROR_ST
 psql -h $env:PGHOST -p $env:PGPORT -U postgres -d $env:PGDATABASE -v ON_ERROR_STOP=1 -f "C:\cobranzas-backend\migrations\007_per_user_sessions.sql"
 psql -h $env:PGHOST -p $env:PGPORT -U postgres -d $env:PGDATABASE -v ON_ERROR_STOP=1 -f "C:\cobranzas-backend\migrations\009_payroll_email_dispatch.sql"
 psql -h $env:PGHOST -p $env:PGPORT -U postgres -d $env:PGDATABASE -v ON_ERROR_STOP=1 -f "C:\cobranzas-backend\migrations\010_base4_review_alerts.sql"
+psql -h $env:PGHOST -p $env:PGPORT -U postgres -d $env:PGDATABASE -v ON_ERROR_STOP=1 -f "C:\cobranzas-backend\migrations\011_base4_review_permissions.sql"
 ```
 
 Si `psql` no está en `PATH`, usa su ruta completa de instalación de PostgreSQL. No ejecutes estas migraciones contra otra base.
@@ -127,7 +128,10 @@ En la misma pantalla, la migración conserva todas las filas y columnas original
 
 - Las filas con datos incompletos, DNI o cuotas inválidas, régimen no reconocido, estados ambiguos o claves repetidas se guardan como `PENDIENTE_REVISION`, con sus observaciones y sin crear operaciones activas.
 - Si una fila válida encuentra un contrato existente con datos financieros distintos, se guarda igualmente como pendiente de revisión; no se modifica el contrato existente y las demás filas pueden continuar.
-- En las seis bases actuales, el nombre del archivo asigna cada fila al gestor (`maria_jose`, `mathias`, `cristian`, `eduardo`, `angie` o `mercedes`). Las alertas se muestran en **Historial BASE4** y cada gestor solo ve las suyas; el administrador ve todas.
+- En las seis bases actuales, el nombre del archivo asigna cada fila al gestor (`mariajose`, `mathias`, `cristian`, `eduardo`, `angie` o `mercedes`). Las alertas se muestran en **Historial BASE4** y cada gestor solo ve las suyas; el administrador ve todas.
+- El administrador puede activar o desactivar el permiso **Edición BASE4** desde **Usuarios**. Un gestor autorizado puede proponer correcciones únicamente para las alertas asignadas a su cuenta.
+- Las correcciones propuestas pueden actualizar DNI, contrato, fecha, nombres, código de trabajador, unidad ejecutora, cuotas, montos, condición laboral, tipo de venta y estado final. Se guardan con historial de cambios, sin alterar los datos originales, y quedan pendientes hasta que el administrador las valide.
+- Al validar, el sistema vuelve a ejecutar las reglas BASE4 y comprueba duplicados/conflictos. Solo entonces vincula la fila con trabajador, contrato y operación; los cambios y la aprobación quedan auditados.
 - Las operaciones históricas quedan con `requiere_revision = true`; las cuotas pagadas no se deducen porque los campos originales no concuerdan de forma fiable. Las operaciones con estado ambiguo quedan `PENDIENTE_REVISION`.
 - Las proyecciones futuras deben excluir `requiere_revision = true` hasta la conciliación manual.
 - El SHA-256 evita volver a importar el mismo archivo.
@@ -145,10 +149,13 @@ En **Importar las bases actuales por gestor**, el administrador puede validar y 
 - `POST /api/v1/auth/users` (administrador)
 - `PATCH /api/v1/auth/users/{username}` (administrador)
 - `PUT /api/v1/auth/users/{username}/entities` (administrador)
+- `PUT /api/v1/auth/users/{username}/base4-review` (administrador)
 - `GET /api/v1/entities`
 - `GET /api/v1/workers`
 - `GET /api/v1/historical/base4/records`
 - `GET /api/v1/historical/base4/alerts`
+- `PUT /api/v1/historical/base4/alerts/{id_base4_registro}/correction`
+- `POST /api/v1/historical/base4/alerts/{id_base4_registro}/approve` (administrador)
 - `GET /api/v1/reports/account-statements/contracts`
 - `GET /api/v1/reports/account-statements/{id_operacion}`
 - `GET /api/v1/alerts/{id_operacion}/review`

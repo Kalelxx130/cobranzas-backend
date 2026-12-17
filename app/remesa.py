@@ -90,6 +90,10 @@ def parse_date(value: Any) -> date | None:
     text = clean_text(value)
     if not text:
         return None
+    try:
+        return datetime.fromisoformat(text).date()
+    except ValueError:
+        pass
     for pattern in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"):
         try:
             return datetime.strptime(text, pattern).date()

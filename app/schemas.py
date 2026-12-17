@@ -53,6 +53,7 @@ class DatabaseAppUserRead(BaseModel):
     username: str
     role: Literal["rol_administrador", "rol_analista", "rol_supervisor"]
     enabled: bool = True
+    base4_review_enabled: bool = False
     entity_ids: list[int]
     entities: list[str]
 
@@ -66,6 +67,10 @@ class DatabaseAppUserAssignmentUpdate(BaseModel):
         if len(value) != len(set(value)):
             raise ValueError("No repitas entidades")
         return value
+
+
+class Base4ReviewPermissionUpdate(BaseModel):
+    enabled: bool
 
 
 class DatabaseAppUserUpdate(BaseModel):
@@ -241,6 +246,42 @@ class Base4AlertRead(BaseModel):
     name: str
     contract: str
     entity: str
+    source_values: dict[str, str | None]
+    correction_pending_admin: bool
+    can_edit: bool
+    can_approve: bool
+
+
+class Base4CorrectionUpdate(BaseModel):
+    changes: dict[str, str | None] = Field(min_length=1, max_length=15)
+
+    @field_validator("changes")
+    @classmethod
+    def validate_changes(
+        cls, value: dict[str, str | None]
+    ) -> dict[str, str | None]:
+        allowed = {
+            "dni",
+            "contract",
+            "contract_date",
+            "paternal_surname",
+            "maternal_surname",
+            "names",
+            "worker_code",
+            "entity",
+            "installments",
+            "installment_amount",
+            "credit_total",
+            "saldo_pendiente",
+            "condition",
+            "sale_type",
+            "operation_state",
+        }
+        if not value or not set(value).issubset(allowed):
+            raise ValueError("Incluye al menos un campo BASE4 permitido")
+        if any(item is not None and len(item) > 500 for item in value.values()):
+            raise ValueError("Los valores de corrección no pueden superar 500 caracteres")
+        return value
 
 
 class Base4AlertsPage(BaseModel):
