@@ -85,6 +85,7 @@ from app.schemas import (
     EntityRead,
     MonthClosingCheckRead,
     MonthClosingDifference,
+    MonthClassificationOptionRead,
     MonthContractRead,
     MonthContractUpdate,
     MonthCreate,
@@ -99,6 +100,8 @@ from app.schemas import (
     MonthSummaryUnitRead,
     MonthTrackingUpdate,
     MonthUnitRead,
+    MONTH_DETAIL_OPTIONS,
+    MONTH_OPERATIONAL_STATUS_OPTIONS,
     Page,
     RemesaImportRead,
     RemesaPreviewRead,
@@ -368,7 +371,7 @@ def list_entities(
     connection=Depends(get_connection),
     entity_scope: list[int] | None = Depends(get_entity_scope),
     search: Annotated[str | None, Query(max_length=100)] = None,
-    regimen: Literal["CAS", "NOM", "CAS_NOM"] | None = None,
+    regimen: Literal["CAS", "NOM", "SERUMS", "CAS_NOM"] | None = None,
     activo: bool | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -2412,6 +2415,22 @@ def _validate_month_period(period: str) -> None:
         )
 
 
+def _previous_month_period(period: str) -> str:
+    year = int(period[:4])
+    month = int(period[4:])
+    if month == 1:
+        return f"{year - 1}12"
+    return f"{year}{month - 1:02d}"
+
+
+def _next_month_period(period: str) -> str:
+    year = int(period[:4])
+    month = int(period[4:])
+    if month == 12:
+        return f"{year + 1}01"
+    return f"{year}{month + 1:02d}"
+
+
 def _month_scope_sql(
     entity_scope: list[int] | None,
     column: str,
@@ -2778,7 +2797,18 @@ def get_month_options(
                 "SELECT nombre FROM cobranzas.courier WHERE activo ORDER BY nombre"
             )
             couriers = [row["nombre"] for row in cursor.fetchall()]
-            return MonthOptionsRead(motivos=reasons, couriers=couriers)
+            return MonthOptionsRead(
+                motivos=reasons,
+                couriers=couriers,
+                estados_mensuales=[
+                    MonthClassificationOptionRead.model_validate(option)
+                    for option in MONTH_OPERATIONAL_STATUS_OPTIONS
+                ],
+                detalles_mes=[
+                    MonthClassificationOptionRead.model_validate(option)
+                    for option in MONTH_DETAIL_OPTIONS
+                ],
+            )
     except psycopg2.errors.UndefinedTable as exc:
         raise _month_schema_error(exc) from exc
 
@@ -2842,6 +2872,7 @@ def get_month_contracts(
                                     w.nombres) AS nombre,
                           c.situacion_laboral, d.importe_enviado,
                           d.cuotas_a_descontar, d.estado_trabajador,
+                          d.estado_mensual, d.mes_detalle,
                           d.importe_descontado, d.id_motivo,
                           m.descripcion AS motivo
                      FROM cobranzas.envio e
@@ -2866,7 +2897,7 @@ def get_month_contracts(
                 limit=limit,
                 offset=offset,
             )
-    except psycopg2.errors.UndefinedTable as exc:
+    except (psycopg2.errors.UndefinedTable, psycopg2.errors.UndefinedColumn) as exc:
         raise _month_schema_error(exc) from exc
 
 
@@ -2888,7 +2919,8 @@ def update_month_contract(
                 _ensure_month_open(cursor, period)
                 scope_sql, scope_params = _month_scope_sql(entity_scope, "e.id_ue")
                 cursor.execute(
-                    """SELECT d.importe_enviado
+                    """SELECT d.id_operacion, d.importe_enviado,
+                              d.estado_mensual, d.mes_detalle
                          FROM cobranzas.envio_detalle d
                          JOIN cobranzas.envio e ON e.id_envio = d.id_envio
                         WHERE d.id_detalle = %s
@@ -2927,6 +2959,45 @@ def update_month_contract(
                     discounted = None
                     reason_id = None
                     projected_sql_value = Decimal(detail["importe_enviado"])
+                monthly_status = (
+                    data.estado_mensual
+                    if "estado_mensual" in data.model_fields_set
+                    else detail["estado_mensual"]
+                )
+                month_detail = (
+                    data.mes_detalle
+                    if "mes_detalle" in data.model_fields_set
+                    else detail["mes_detalle"]
+                )
+                if (
+                    "estado_mensual" in data.model_fields_set
+                    and data.estado_mensual == "PAGO_DIRECTO_OBSERVADO"
+                    and data.estado_mensual != detail["estado_mensual"]
+                ):
+                    cursor.execute(
+                        """SELECT 1
+                             FROM cobranzas.envio e
+                             JOIN cobranzas.envio_detalle d
+                               ON d.id_envio = e.id_envio
+                            WHERE e.periodo IN (%s, %s)
+                              AND e.es_vigente
+                              AND d.id_operacion = %s
+                              AND d.estado_mensual = 'PAGO_DIRECTO_OBSERVADO'
+                            LIMIT 1""",
+                        (
+                            _previous_month_period(period),
+                            _next_month_period(period),
+                            detail["id_operacion"],
+                        ),
+                    )
+                    if cursor.fetchone() is not None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail=(
+                                "PAGO DIRECTO - OBSERVADO no puede mantenerse "
+                                "en meses consecutivos; máximo un mes."
+                            ),
+                        )
 
                 cursor.execute(
                     """UPDATE cobranzas.envio_detalle
@@ -2934,6 +3005,8 @@ def update_month_contract(
                               importe_descontado = %s,
                               importe_proyectado = %s,
                               id_motivo = %s,
+                              estado_mensual = %s,
+                              mes_detalle = %s,
                               fecha_estado = clock_timestamp(),
                               registrado_por = (
                                   SELECT id_usuario FROM cobranzas.usuario
@@ -2946,6 +3019,8 @@ def update_month_contract(
                         discounted,
                         projected_sql_value,
                         reason_id,
+                        monthly_status,
+                        month_detail,
                         id_detalle,
                     ),
                 )
@@ -2956,7 +3031,7 @@ def update_month_contract(
         raise HTTPException(status_code=409, detail="El mes está cerrado o el resultado no es válido.") from exc
     except psycopg2.errors.InsufficientPrivilege as exc:
         raise HTTPException(status_code=403, detail="Tu rol no puede modificar estos cobros.") from exc
-    except psycopg2.errors.UndefinedTable as exc:
+    except (psycopg2.errors.UndefinedTable, psycopg2.errors.UndefinedColumn) as exc:
         raise _month_schema_error(exc) from exc
 
 

@@ -2,13 +2,20 @@ from datetime import date
 from fastapi.testclient import TestClient
 from decimal import Decimal
 import psycopg2
+import pytest
+from fastapi import HTTPException
 from starlette.requests import Request
 
 from app.access_control import get_entity_scope
 from app.database import get_connection, get_write_connection
 from app.erp_operations import _previous_months
 from app.main import app
-from app.routes import _month_closing_check
+from app.routes import (
+    _month_closing_check,
+    get_month_options,
+    update_month_contract,
+)
+from app.schemas import ContractCreate, MonthContractUpdate
 from app.security import (
     ROLE_ADMIN,
     ROLE_ANALYST,
@@ -57,6 +64,118 @@ class FakeConnection:
 
     def close(self):
         pass
+
+
+def test_contract_create_accepts_serums_as_an_independent_regime():
+    contract = ContractCreate(
+        dni="12345678",
+        nombre="Persona de prueba",
+        entidad="DIRIS",
+        contrato="CT-1",
+        regimen="SERUMS",
+        cuotas_total=12,
+        importe_cuota=Decimal("100"),
+        tipo_venta="PLANILLA SERUMS",
+    )
+
+    assert contract.regimen == "SERUMS"
+
+
+def test_month_options_include_operational_states_and_details():
+    connection = FakeConnection([{"estado": "ABIERTO"}, [], []])
+
+    options = get_month_options("202612", connection)
+
+    assert options.estados_mensuales[0].value == "PLANILLA_VISO"
+    assert options.estados_mensuales[-1].value == "PROCESO_ANULACION"
+    assert any(option.value == "SIN_DSCTO_VISO" for option in options.detalles_mes)
+    assert any(
+        option.value == "DSCTO_FRACCIONADO_MOTIVO"
+        for option in options.detalles_mes
+    )
+
+
+def test_month_contract_update_saves_classification_separately():
+    connection = FakeConnection(
+        [
+            {"estado": "ABIERTO"},
+            {
+                "importe_enviado": Decimal("100.00"),
+                "estado_mensual": None,
+                "mes_detalle": None,
+            },
+            {"valid": True},
+        ]
+    )
+    data = MonthContractUpdate(
+        estado_trabajador="EXCLUIDO",
+        id_motivo=4,
+        estado_mensual="SUSPENDIDO_VISO",
+        mes_detalle="SIN_DSCTO_VISO",
+    )
+
+    result = update_month_contract("202612", 55, data, connection, None)
+
+    assert result == {"status": "ok"}
+    update_sql, parameters = connection.cursor_instance.statements[-1]
+    assert "estado_mensual = %s" in update_sql
+    assert "mes_detalle = %s" in update_sql
+    assert parameters[-3:] == (
+        "SUSPENDIDO_VISO",
+        "SIN_DSCTO_VISO",
+        55,
+    )
+
+
+def test_month_contract_update_preserves_unsubmitted_classification():
+    connection = FakeConnection(
+        [
+            {"estado": "ABIERTO"},
+            {
+                "importe_enviado": Decimal("100.00"),
+                "estado_mensual": "PLANILLA_VISO",
+                "mes_detalle": "SIN_DSCTO_VISO",
+            },
+            {"valid": True},
+        ]
+    )
+    data = MonthContractUpdate(estado_trabajador="EXCLUIDO", id_motivo=4)
+
+    update_month_contract("202612", 55, data, connection, None)
+
+    _, parameters = connection.cursor_instance.statements[-1]
+    assert parameters[-3:] == (
+        "PLANILLA_VISO",
+        "SIN_DSCTO_VISO",
+        55,
+    )
+
+
+def test_month_contract_cannot_stay_pago_directo_observado_consecutively():
+    connection = FakeConnection(
+        [
+            {"estado": "ABIERTO"},
+            {
+                "id_operacion": 81,
+                "importe_enviado": Decimal("100.00"),
+                "estado_mensual": None,
+                "mes_detalle": None,
+            },
+            {"exists": 1},
+        ]
+    )
+    data = MonthContractUpdate(
+        estado_trabajador="SIN_CONFIRMAR",
+        estado_mensual="PAGO_DIRECTO_OBSERVADO",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        update_month_contract("202612", 55, data, connection, None)
+
+    assert error.value.status_code == 409
+    assert "no puede mantenerse" in error.value.detail
+    _, adjacent_periods = connection.cursor_instance.statements[-1]
+    assert adjacent_periods == ("202611", "202701", 81)
 
 
 def test_workers_requires_session():

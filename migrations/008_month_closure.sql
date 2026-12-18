@@ -64,6 +64,69 @@ ALTER TABLE cobranzas.recaudacion
     ADD COLUMN IF NOT EXISTS banco text;
 ALTER TABLE cobranzas.recaudacion
     ADD COLUMN IF NOT EXISTS codigo_oficina text;
+ALTER TABLE cobranzas.envio_detalle
+    ADD COLUMN IF NOT EXISTS estado_mensual text,
+    ADD COLUMN IF NOT EXISTS mes_detalle text;
+
+DO $migration$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_constraint
+         WHERE conrelid = 'cobranzas.envio_detalle'::regclass
+           AND conname = 'ck_envio_detalle_estado_mensual'
+    ) THEN
+        ALTER TABLE cobranzas.envio_detalle
+            ADD CONSTRAINT ck_envio_detalle_estado_mensual
+            CHECK (
+                estado_mensual IS NULL
+                OR estado_mensual IN (
+                    'PLANILLA_VISO',
+                    'PLANILLA_REITERATIVO',
+                    'CONTADO',
+                    'SEMI_CONTADO',
+                    'PAGO_DIRECTO_OBSERVADO',
+                    'PAGO_DIRECTO',
+                    'SUSPENDIDO_RECLAMO',
+                    'SUSPENDIDO_VISO',
+                    'SUSPENDIDO_CONVENIO',
+                    'CANCELADO',
+                    'ANULADO',
+                    'POTENCIAL_CANCELACION',
+                    'PROCESO_ANULACION'
+                )
+            );
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_constraint
+         WHERE conrelid = 'cobranzas.envio_detalle'::regclass
+           AND conname = 'ck_envio_detalle_mes_detalle'
+    ) THEN
+        ALTER TABLE cobranzas.envio_detalle
+            ADD CONSTRAINT ck_envio_detalle_mes_detalle
+            CHECK (
+                mes_detalle IS NULL
+                OR mes_detalle IN (
+                    'SOBREGIRADO',
+                    'SIN_DSCTO_MOTIVO',
+                    'SIN_DSCTO_USUARIO_NO_LABORA',
+                    'SIN_DSCTO_LSGH_MATERNIDAD',
+                    'SIN_DSCTO_LSGH_SALUD',
+                    'SIN_DSCTO_PERSONAL_NOMBRADO_CAS',
+                    'SIN_DSCTO_RECLAMO_ENTIDAD',
+                    'SIN_DSCTO_VISO',
+                    'SIN_DSCTO_NO_FIGURA_PADRON',
+                    'SIN_PROCESO_MOTIVO',
+                    'SIN_PROCESO_ERROR_SISTEMA',
+                    'SIN_PROCESO_SOLICITAN_CONVENIO',
+                    'SIN_PROCESO_SOLICITAN_VISO',
+                    'SIN_PROCESO_FIRMA_MANUSCRITA',
+                    'SIN_PROCESO_RECLAMO_ENTIDAD',
+                    'DSCTO_FRACCIONADO_MOTIVO'
+                )
+            );
+    END IF;
+END
+$migration$;
 
 GRANT INSERT (id_ue, periodo, id_analista, cantidad_registros, importe_total, estado_liberacion)
     ON cobranzas.envio TO rol_supervisor;
@@ -76,7 +139,7 @@ GRANT INSERT (
     ON cobranzas.envio_detalle TO rol_supervisor;
 GRANT UPDATE (
     estado_trabajador, importe_descontado, importe_proyectado,
-    id_motivo, fecha_estado, registrado_por
+    id_motivo, estado_mensual, mes_detalle, fecha_estado, registrado_por
 )
     ON cobranzas.envio_detalle TO rol_supervisor;
 GRANT INSERT (

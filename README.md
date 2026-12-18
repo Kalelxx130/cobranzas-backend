@@ -37,7 +37,7 @@ psql -h $env:PGHOST -p $env:PGPORT -U postgres -d $env:PGDATABASE -v ON_ERROR_ST
 Si `psql` no está en `PATH`, usa su ruta completa de instalación de PostgreSQL. No ejecutes estas migraciones contra otra base.
 La migración 007 otorga a los roles de analista y supervisor lectura de sus asignaciones de entidades, y ejecución de funciones de administración al rol administrador. La función de gestión permite renombrar, cambiar el rol entre analista/supervisor, restablecer contraseña y activar/desactivar; desactivar bloquea el inicio de sesión sin borrar la cuenta ni sus asignaciones. No puede promover cuentas a administrador ni modificar cuentas administradoras. `cobranzas.periodo_norm(text)` unifica periodos `YYYYMM` y `YYYY-MM` como `YYYY-MM` al consultar fuentes distintas.
 
-La migración `008_month_closure.sql` está preparada para **Meses de cobranza**, pero aún no se ha ejecutado. Requiere autorización explícita antes de aplicarse; no la ejecutes todavía. Añade el estado mensual, los datos de seguimiento y depósito que faltan, las validaciones de cierre/reapertura y permisos de escritura limitados por columna para el rol supervisor. Hasta que se autorice y aplique, los endpoints de Meses pueden responder que falta la migración.
+La migración `008_month_closure.sql` está preparada para **Meses de cobranza**, pero aún no se ha ejecutado. Añade el estado mensual, los datos de seguimiento y depósito que faltan, el catálogo de estados operativos y MES-DETALLE, las validaciones de cierre/reapertura y permisos de escritura limitados por columna para el rol supervisor. Los estados operativos y MES-DETALLE se guardan por separado del resultado financiero `INCLUIDO`/`EXCLUIDO`/`SIN_CONFIRMAR`; no alteran importes ni validaciones de cierre. Hasta que se autorice y aplique, los endpoints de Meses pueden responder que falta la migración.
 
 La migración `009_payroll_email_dispatch.sql` es independiente de la 008 y crea la auditoría PostgreSQL necesaria para **Enviar planillas**. Debe aplicarse una vez con `postgres` antes de usar la vista previa o enviar correos. Registra borradores, pruebas, envíos y errores sin guardar el cuerpo del mensaje; envíos ya confirmados o pendientes bloquean duplicados del mismo periodo salvo que el administrador confirme explícitamente un reenvío. Un registro `PENDIENTE` indica que el resultado de Outlook podría ser incierto y se bloquea por seguridad.
 
@@ -102,7 +102,7 @@ En **Remesas**, selecciona el archivo `.xlsx` o `.xlsm` y pulsa **Validar remesa
 
 - Guarda cada columna original en `cobranzas.remesa_registro.datos_origen`.
 - Vincula o crea trabajador, entidad, contrato y operación.
-- Mapea `CAS` a `CAS` y `NOMBRADO`/`276` a `NOM`.
+- Mapea `CAS` a `CAS`, `NOMBRADO`/`276` a `NOM` y conserva `SERUMS` como régimen independiente.
 - Si el archivo ya fue importado, lo rechaza por SHA-256.
 - Si un contrato existente tiene datos financieros distintos, cancela toda la transacción para revisión.
 
@@ -202,7 +202,9 @@ La pestaña **Reportes** permite buscar contratos vinculados a BASE4 y generar u
 
 La migración `003_erp_operaciones.sql` habilita los módulos **Contratos**, **Extracción y lotes**, **Alertas** y **Cheques**. Desde Contratos se pueden crear operaciones y registrar pagos directos. Las cuotas pagadas se recalculan desde el monto realmente pagado y el saldo. Extracción calcula una vista previa antes de crear un lote; los descuentos se aplican al saldo solo al confirmar sus resultados. Las diferencias requieren motivo; los sobre-descuentos quedan marcados en el detalle del lote. Las alertas son sugerencias que requieren confirmación explícita. Los cheques muestran el neto después de retención y la diferencia frente al depósito.
 
-**Meses de cobranza** organiza cada periodo en Contratos, Unidades y Cuadro. El supervisor puede crear borradores para operaciones vigentes y autorizadas, registrar resultados y seguimiento, y validar/cerrar el mes; el administrador puede reabrirlo. El cierre exige resultados completos y depósito para las unidades con descuento; la falta de presentación y las diferencias de importes se muestran como advertencias. La descarga de planillas queda deshabilitada hasta confirmar la estructura real de archivos que genera la aplicación de escritorio.
+**Meses de cobranza** organiza cada periodo en Contratos, Unidades y Cuadro. El supervisor puede crear borradores para operaciones vigentes y autorizadas, registrar resultados y seguimiento, y validar/cerrar el mes; el administrador puede reabrirlo. En Contratos se registran por separado el estado operativo mensual (PLANILLA - VISO, CONTADO, SUSPENDIDO, CANCELADO, entre otros) y MES-DETALLE, sin sustituir el resultado del descuento. El cierre exige resultados completos y depósito para las unidades con descuento; la falta de presentación y las diferencias de importes se muestran como advertencias. La descarga de planillas queda deshabilitada hasta confirmar la estructura real de archivos que genera la aplicación de escritorio.
+
+El régimen `SERUMS` se conserva separado de CAS y NOM en importaciones, contratos y consultas. En **Generar planillas** usa la misma estructura existente de PRN/TXT; no se convierte a otro régimen.
 
 El ZIP del ERP contiene la aplicación, no los datos guardados en su navegador. No se cargan sus registros de demostración ni se reemplazan datos de PostgreSQL. La migración del respaldo JSON local requiere primero exportarlo desde **Datos e historial** del ERP original y revisarlo; ese flujo de vista previa e importación todavía no está habilitado en esta versión.
 

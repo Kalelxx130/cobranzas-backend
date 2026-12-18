@@ -561,7 +561,7 @@ class ContractCreate(BaseModel):
     nombre: str = Field(min_length=2, max_length=200)
     entidad: str = Field(min_length=2, max_length=200)
     contrato: str = Field(min_length=1, max_length=100)
-    regimen: Literal["CAS", "NOM"]
+    regimen: Literal["CAS", "NOM", "SERUMS"]
     fecha_contrato: date | None = None
     cuotas_total: int = Field(ge=1, le=48)
     importe_cuota: Decimal = Field(gt=0)
@@ -580,6 +580,143 @@ class ContractCreateRead(BaseModel):
 
 class MonthCreate(BaseModel):
     periodo: str = Field(pattern=r"^\d{6}$")
+
+
+MONTH_OPERATIONAL_STATUS_OPTIONS = (
+    {
+        "value": "PLANILLA_VISO",
+        "label": "PLANILLA - VISO",
+        "description": "Se envió a planilla, pero las autorizaciones están en trámite de VISO.",
+    },
+    {
+        "value": "PLANILLA_REITERATIVO",
+        "label": "PLANILLA - REITERATIVO",
+        "description": "El convenio está en trámite, pero se envió planilla reiterativa para el descuento.",
+    },
+    {
+        "value": "CONTADO",
+        "label": "CONTADO",
+        "description": "El usuario se compromete a realizar el pago en una sola cuota.",
+    },
+    {
+        "value": "SEMI_CONTADO",
+        "label": "SEMI CONTADO",
+        "description": "El usuario se compromete a realizar el pago en dos o tres cuotas.",
+    },
+    {
+        "value": "PAGO_DIRECTO_OBSERVADO",
+        "label": "PAGO DIRECTO - OBSERVADO",
+        "description": "Pasó de planilla a pago directo observado; debe permanecer como máximo un mes.",
+    },
+    {
+        "value": "PAGO_DIRECTO",
+        "label": "PAGO DIRECTO",
+        "description": "La venta ingresa desde el inicio como pago directo.",
+    },
+    {
+        "value": "SUSPENDIDO_RECLAMO",
+        "label": "SUSPENDIDO - RECLAMO",
+        "description": "Se suspendió la planilla y el usuario no se consideró en el envío del mes.",
+    },
+    {
+        "value": "SUSPENDIDO_VISO",
+        "label": "SUSPENDIDO - VISO",
+        "description": "No se envía la planilla hasta obtener las autorizaciones visadas.",
+    },
+    {
+        "value": "SUSPENDIDO_CONVENIO",
+        "label": "SUSPENDIDO - CONVENIO",
+        "description": "No se envía el descuento por planilla mientras se suscribe el convenio.",
+    },
+    {
+        "value": "CANCELADO",
+        "label": "CANCELADO",
+        "description": "Saldo cero; se procede a cancelar.",
+    },
+    {
+        "value": "ANULADO",
+        "label": "ANULADO",
+        "description": "Contrato anulado; ya no debe considerarse en el envío de planilla.",
+    },
+    {
+        "value": "POTENCIAL_CANCELACION",
+        "label": "POTENCIAL CANCELACIÓN",
+        "description": "Estado temporal mientras se obtiene el resultado del último mes.",
+    },
+    {
+        "value": "PROCESO_ANULACION",
+        "label": "PROCESO DE ANULACIÓN",
+        "description": "El contrato se anulará en meses posteriores según la información de ATC.",
+    },
+)
+MONTH_OPERATIONAL_STATUS_VALUES = frozenset(
+    option["value"] for option in MONTH_OPERATIONAL_STATUS_OPTIONS
+)
+
+MONTH_DETAIL_OPTIONS = (
+    {"value": "SOBREGIRADO", "label": "SOBREGIRADO (Sin Liquidez)"},
+    {"value": "SIN_DSCTO_MOTIVO", "label": "SIN DSCTO - MOTIVO"},
+    {
+        "value": "SIN_DSCTO_USUARIO_NO_LABORA",
+        "label": "SIN DSCTO - USUARIO NO LABORA",
+    },
+    {
+        "value": "SIN_DSCTO_LSGH_MATERNIDAD",
+        "label": "SIN DSCTO - CON LSGH POR MATERNIDAD",
+    },
+    {
+        "value": "SIN_DSCTO_LSGH_SALUD",
+        "label": "SIN DSCTO - CON LSGH POR SALUD",
+    },
+    {
+        "value": "SIN_DSCTO_PERSONAL_NOMBRADO_CAS",
+        "label": "SIN DSCTO - USUARIO ES PERSONAL NOMBRADO / CAS",
+    },
+    {
+        "value": "SIN_DSCTO_RECLAMO_ENTIDAD",
+        "label": "SIN DSCTO - POR RECLAMO ANTE LA ENTIDAD",
+    },
+    {"value": "SIN_DSCTO_VISO", "label": "SIN DSCTO - POR VISO"},
+    {
+        "value": "SIN_DSCTO_NO_FIGURA_PADRON",
+        "label": "SIN DSCTO - USUARIO NO FIGURA EN PADRÓN",
+    },
+    {
+        "value": "SIN_PROCESO_MOTIVO",
+        "label": "SIN PROCESO - MOTIVO",
+    },
+    {
+        "value": "SIN_PROCESO_ERROR_SISTEMA",
+        "label": "SIN PROCESO - POR ERROR DE SISTEMA",
+    },
+    {
+        "value": "SIN_PROCESO_SOLICITAN_CONVENIO",
+        "label": "SIN PROCESO - SOLICITAN CONVENIO",
+    },
+    {
+        "value": "SIN_PROCESO_SOLICITAN_VISO",
+        "label": "SIN PROCESO - SOLICITAN VISO",
+    },
+    {
+        "value": "SIN_PROCESO_FIRMA_MANUSCRITA",
+        "label": "SIN PROCESO - PIDEN FIRMA MANUSCRITA",
+    },
+    {
+        "value": "SIN_PROCESO_RECLAMO_ENTIDAD",
+        "label": "SIN PROCESO - POR RECLAMOS ANTE LA ENTIDAD",
+    },
+    {
+        "value": "DSCTO_FRACCIONADO_MOTIVO",
+        "label": "DSCTO FRACCIONADO - MOTIVO",
+    },
+)
+MONTH_DETAIL_VALUES = frozenset(option["value"] for option in MONTH_DETAIL_OPTIONS)
+
+
+class MonthClassificationOptionRead(BaseModel):
+    value: str
+    label: str
+    description: str | None = None
 
 
 class MonthRead(BaseModel):
@@ -605,6 +742,8 @@ class MonthContractRead(BaseModel):
     importe_enviado: Decimal
     cuotas_a_descontar: int
     estado_trabajador: Literal["INCLUIDO", "EXCLUIDO", "SIN_CONFIRMAR"]
+    estado_mensual: str | None
+    mes_detalle: str | None
     importe_descontado: Decimal | None
     id_motivo: int | None
     motivo: str | None
@@ -614,6 +753,22 @@ class MonthContractUpdate(BaseModel):
     estado_trabajador: Literal["INCLUIDO", "EXCLUIDO", "SIN_CONFIRMAR"]
     importe_descontado: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     id_motivo: int | None = None
+    estado_mensual: str | None = Field(default=None, max_length=40)
+    mes_detalle: str | None = Field(default=None, max_length=60)
+
+    @field_validator("estado_mensual")
+    @classmethod
+    def validate_month_status(cls, value: str | None) -> str | None:
+        if value is not None and value not in MONTH_OPERATIONAL_STATUS_VALUES:
+            raise ValueError("Selecciona un estado mensual válido")
+        return value
+
+    @field_validator("mes_detalle")
+    @classmethod
+    def validate_month_detail(cls, value: str | None) -> str | None:
+        if value is not None and value not in MONTH_DETAIL_VALUES:
+            raise ValueError("Selecciona un MES-DETALLE válido")
+        return value
 
 
 class MonthMotiveRead(BaseModel):
@@ -746,6 +901,8 @@ class MonthDepositUpdate(BaseModel):
 class MonthOptionsRead(BaseModel):
     motivos: list[MonthMotiveRead]
     couriers: list[str]
+    estados_mensuales: list[MonthClassificationOptionRead]
+    detalles_mes: list[MonthClassificationOptionRead]
 
 
 class MonthSummaryUnitRead(BaseModel):

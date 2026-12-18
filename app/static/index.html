@@ -1271,7 +1271,7 @@
           <label>Entidad <input name="entidad" required maxlength="200"></label>
           <label>N.º de contrato <input name="contrato" required maxlength="100"></label>
           <label>Régimen
-            <select name="regimen" required><option value="NOM">Nombrado</option><option value="CAS">CAS</option></select>
+            <select name="regimen" required><option value="NOM">Nombrado</option><option value="CAS">CAS</option><option value="SERUMS">SERUMS</option></select>
           </label>
           <label>Fecha de contrato <input name="fecha_contrato" type="date"></label>
           <label>N.º de cuotas <input name="cuotas_total" type="number" min="1" max="48" value="18" required></label>
@@ -1369,7 +1369,7 @@
             <p class="import-message" id="month-contracts-message" role="status"></p>
             <div class="month-contract-wrap">
               <table class="month-contract-table">
-                <thead><tr><th>Contrato</th><th>Cliente / DNI</th><th>Unidad</th><th>Situación laboral</th><th>Enviado</th><th>Cuotas</th><th>Cobro</th><th>Importe descontado</th><th>Motivo</th><th></th></tr></thead>
+                <thead><tr><th>Contrato</th><th>Cliente / DNI</th><th>Unidad</th><th>Situación laboral</th><th>Estado mensual</th><th>Enviado</th><th>Cuotas</th><th>Cobro</th><th>Importe descontado</th><th>Motivo</th><th>MES-DETALLE</th><th></th></tr></thead>
                 <tbody id="month-contracts-body"></tbody>
               </table>
             </div>
@@ -1446,7 +1446,12 @@
       months: [],
       monthPeriod: null,
       monthStatus: "ABIERTO",
-      monthOptions: { motivos: [], couriers: [] },
+      monthOptions: {
+        motivos: [],
+        couriers: [],
+        estados_mensuales: [],
+        detalles_mes: []
+      },
       monthUnits: [],
       monthAllUnits: [],
       monthContractOffset: 0,
@@ -3728,6 +3733,14 @@
           const current = alert.source_values[key] || "";
           if (next !== current) changes[key] = next || null;
         }
+        const condition = inputs.get("condition").value.trim();
+        if (
+          !Object.keys(changes).length
+          && alert.observations.includes("Régimen laboral no reconocido")
+          && condition.toUpperCase() === "SERUMS"
+        ) {
+          changes.condition = condition;
+        }
         if (!Object.keys(changes).length) {
           message.textContent = "No hay cambios para guardar.";
           message.className = "import-message error";
@@ -4674,6 +4687,22 @@
         monthCell(row, `${item.nombre} · ${item.dni}`);
         monthCell(row, item.unidad);
         monthCell(row, item.situacion_laboral);
+        const monthlyStatusCell = row.insertCell();
+        const monthlyStatus = document.createElement("select");
+        const blankStatus = document.createElement("option");
+        blankStatus.value = "";
+        blankStatus.textContent = "Seleccionar estado";
+        monthlyStatus.append(blankStatus);
+        for (const optionData of state.monthOptions.estados_mensuales) {
+          const option = document.createElement("option");
+          option.value = optionData.value;
+          option.textContent = optionData.label;
+          option.title = optionData.description || optionData.label;
+          option.selected = item.estado_mensual === optionData.value;
+          monthlyStatus.append(option);
+        }
+        monthlyStatus.value = item.estado_mensual || "";
+        monthlyStatusCell.append(monthlyStatus);
         monthCell(row, formatCurrency(item.importe_enviado));
         monthCell(row, item.cuotas_a_descontar);
 
@@ -4718,6 +4747,22 @@
         }
         reason.disabled = item.estado_trabajador !== "EXCLUIDO";
         reasonCell.append(reason);
+        const monthDetailCell = row.insertCell();
+        const monthDetail = document.createElement("select");
+        const blankDetail = document.createElement("option");
+        blankDetail.value = "";
+        blankDetail.textContent = "Seleccionar detalle";
+        monthDetail.append(blankDetail);
+        for (const optionData of state.monthOptions.detalles_mes) {
+          const option = document.createElement("option");
+          option.value = optionData.value;
+          option.textContent = optionData.label;
+          option.title = optionData.description || optionData.label;
+          option.selected = item.mes_detalle === optionData.value;
+          monthDetail.append(option);
+        }
+        monthDetail.value = item.mes_detalle || "";
+        monthDetailCell.append(monthDetail);
         status.addEventListener("change", () => {
           amount.disabled = status.value !== "INCLUIDO";
           reason.disabled = status.value !== "EXCLUIDO";
@@ -4730,8 +4775,10 @@
         save.textContent = "Guardar";
         save.disabled = state.monthStatus === "CERRADO";
         status.disabled = state.monthStatus === "CERRADO";
+        monthlyStatus.disabled = state.monthStatus === "CERRADO";
         amount.disabled = state.monthStatus === "CERRADO" || item.estado_trabajador !== "INCLUIDO";
         reason.disabled = state.monthStatus === "CERRADO" || item.estado_trabajador !== "EXCLUIDO";
+        monthDetail.disabled = state.monthStatus === "CERRADO";
         save.addEventListener("click", async () => {
           save.disabled = true;
           try {
@@ -4741,7 +4788,9 @@
               {
                 estado_trabajador: status.value,
                 importe_descontado: amount.value === "" ? null : Number(amount.value),
-                id_motivo: reason.value ? Number(reason.value) : null
+                id_motivo: reason.value ? Number(reason.value) : null,
+                estado_mensual: monthlyStatus.value || null,
+                mes_detalle: monthDetail.value || null
               }
             );
             byId("month-contracts-message").textContent = "Cobro actualizado.";

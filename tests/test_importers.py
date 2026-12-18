@@ -24,7 +24,7 @@ from app.schemas import Base4BatchPreviewRead, Base4CorrectionUpdate
 from app.security import require_admin
 
 
-def build_remesa() -> bytes:
+def build_remesa(condition: str = "276") -> bytes:
     workbook = Workbook()
     sheet = workbook.active
     sheet.append(
@@ -60,7 +60,7 @@ def build_remesa() -> bytes:
             12,
             165,
             1980,
-            "276",
+            condition,
             "PLANILLA",
             "APROBADO",
             2026,
@@ -77,6 +77,7 @@ def build_base4(
     current_layout: bool = False,
     dni: str = "12345678",
     invalid_installments: bool = False,
+    regimen: str = "276",
 ) -> bytes:
     workbook = Workbook()
     sheet = workbook.active
@@ -106,7 +107,7 @@ def build_base4(
         values[32] = 12
         values[33] = 165
         values[34] = 1980
-        values[37] = "276"
+        values[37] = regimen
         values[40] = "PLANILLA"
         values[263] = 1815
         values[266] = "ANULADO"
@@ -156,6 +157,20 @@ def test_remesa_parser_normalizes_month_and_regime():
     assert parsed.rows_seen == 1
     assert parsed.rows[0]["regimen"] == "NOM"
     assert parsed.rows[0]["installments_total"] == 12
+
+
+def test_remesa_parser_accepts_serums_as_an_independent_regime():
+    parsed = parse_remesa("remesa.xlsx", build_remesa(condition="SERUMS"))
+
+    assert parsed.valid
+    assert parsed.rows[0]["regimen"] == "SERUMS"
+
+
+def test_base4_parser_accepts_serums_without_a_regime_alert():
+    parsed = parse_base4("base4.xlsm", build_base4(regimen="SERUMS"))
+
+    assert parsed.rows[0]["regimen"] == "SERUMS"
+    assert "Régimen laboral no reconocido" not in parsed.rows[0]["observations"]
 
 
 def test_json_value_serializes_excel_time_values():

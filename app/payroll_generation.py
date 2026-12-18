@@ -119,6 +119,8 @@ def regimen_key(value: Any) -> str:
     normalized = normalize(value)
     if "CAS" in normalized:
         return "CAS"
+    if "SERUM" in normalized:
+        return "SERUMS"
     if "NOM" in normalized:
         return "NOM"
     return ""
@@ -163,7 +165,7 @@ def _row_group(unit: Any, regimen: Any, row_number: int) -> tuple[str, str, str]
         raise PayrollInputError(f"Fila {row_number}: falta la unidad ejecutora.")
     if not canonical_regimen:
         raise PayrollInputError(
-            f"Fila {row_number}: el régimen debe ser CAS o NOMBRADO."
+            f"Fila {row_number}: el régimen debe ser CAS, NOMBRADO o SERUMS."
         )
     return unit_text, regimen_text, canonical_regimen
 

@@ -19,7 +19,7 @@ from app.payroll_generation import (
 from app.security import ROLE_ANALYST, require_session
 
 
-def build_payroll_workbook() -> bytes:
+def build_payroll_workbook(regimen: str = "NOMBRADO") -> bytes:
     workbook = Workbook()
     workbook.remove(workbook.active)
 
@@ -27,11 +27,11 @@ def build_payroll_workbook() -> bytes:
     listing.append(
         ["PATERNO", "MATERNO", "NOMBRES", "UNIDADEJECUTORA", "NRO", "REGIMEN", "MTODES"]
     )
-    listing.append(["SMITH", "DOE", "ALEX", "DIRIS TEST", 12345678, "NOMBRADO", 120.5])
+    listing.append(["SMITH", "DOE", "ALEX", "DIRIS TEST", 12345678, regimen, 120.5])
 
     letters = workbook.create_sheet(" PARA CARTA")
     letters.append(["NCARTA", "ENTIDAD", "MONTO", "REGIMEN"])
-    letters.append(["C/003010", "DIRIS TEST", 120.5, "NOMBRADO"])
+    letters.append(["C/003010", "DIRIS TEST", 120.5, regimen])
 
     prn = workbook.create_sheet("PRN Y TXT")
     prn.append(
@@ -62,7 +62,7 @@ def build_payroll_workbook() -> bytes:
             0,
             2160,
             "CTR-1",
-            "NOMBRADO",
+            regimen,
             "DIRIS TEST",
         ]
     )
@@ -191,6 +191,31 @@ def test_payroll_parser_keeps_list_and_prn_sheets_independent():
     assert any("no se corrigen automáticamente" in warning for warning in parsed.warnings)
     assert "12345678" not in " ".join(parsed.warnings)
     assert "87654321" not in " ".join(parsed.warnings)
+
+
+def test_serums_uses_existing_prn_txt_generation_format():
+    parsed = parse_payroll_workbook(
+        "source.xlsm",
+        build_payroll_workbook(regimen="SERUMS"),
+    )
+    assert parsed.letter_groups[0].regimen == "SERUMS"
+    assert parsed.prn_groups[0].regimen == "SERUMS"
+
+    archive_bytes = generate_payroll_archive(
+        parsed,
+        None,
+        None,
+        "DICIEMBRE 2026",
+        include_prn=True,
+        include_txt=True,
+        include_letters=False,
+        output_format="PDF",
+        include_list=False,
+    )
+
+    with ZipFile(BytesIO(archive_bytes)) as archive:
+        assert "DIRIS TEST/21031126 SERUMS.prn" in archive.namelist()
+        assert "DIRIS TEST/21031126 SERUMS.txt" in archive.namelist()
 
 
 def test_mct_workbook_parses_without_prn_and_groups_by_unit_and_company():

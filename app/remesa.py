@@ -135,6 +135,8 @@ def normalize_regimen(value: Any) -> str | None:
     regimen = normalize(value)
     if regimen == "CAS":
         return "CAS"
+    if regimen == "SERUMS":
+        return "SERUMS"
     if regimen in {"NOMBRADO", "NOM", "276"}:
         return "NOM"
     return None
